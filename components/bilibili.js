@@ -5,6 +5,22 @@ import moment from "moment";
 
 const BiliVideoApiUrl = "https://api.bilibili.com/x/web-interface/view?bvid=";
 const BiliHost = "https://www.bilibili.com";
+// B站短链域名：b23.tv 为通用短链，bili2233.cn 为 QQ/微信分享卡片（qqdocurl）短链
+const ShortHostSrc = '(?:b23\\.tv|bili2233\\.cn)';
+
+/**
+ * 从消息文本中提取B站短链（兼容 http/https、无协议头、短码含 -/_）
+ * @param {string} msg 已归一化转义斜杠的消息文本
+ * @returns {string} 短链URL，未找到返回空串
+ */
+function extractShortUrl(msg) {
+  let shortUrl = String(msg).match(new RegExp('https?://' + ShortHostSrc + '/[A-Za-z0-9\\-_]+'))?.[0]
+  if (shortUrl) {
+    return shortUrl
+  }
+  let bare = String(msg).match(new RegExp(ShortHostSrc + '/[A-Za-z0-9\\-_]+'))?.[0]
+  return bare ? 'https://' + bare : ''
+}
 
 /**
  * 设置B站登录Cookie（仅主人可操作）
@@ -170,8 +186,8 @@ async function biliAnalyse(e, isTest = false) {
     biliReqHeaders.cookie = biliCookies
   }
 
-  // 消息文本：json/分享卡片会把原始字符串拼进 e.msg，其中的链接斜杠是转义形式（\/），先归一化
-  let msg = String(e.msg || '').replace(/\\\//g, '/')
+  // 消息文本：json/分享卡片会把原始字符串拼进 e.msg
+  let msg = String(e.msg || '')
 
   // 从消息段里提取卡片链接（json/分享卡片，不限于第一段，兼容"文字+卡片"混合消息）
   let cardJson = null
@@ -188,6 +204,8 @@ async function biliAnalyse(e, isTest = false) {
       msg = seg.data.url
     }
   }
+  // 卡片里的链接是 JSON 转义形式（https:\/\/bili2233.cn\/xxx），归一化后才能交给短链/直链匹配
+  msg = String(msg).replace(/\\\//g, '/')
 
   logger.debug(`bilibili-Analyse: 规则触发 segments=${e.message?.length} msgType=${e.message?.[0]?.type} 提取=${String(msg).slice(0, 80)}`)
 
@@ -198,8 +216,7 @@ async function biliAnalyse(e, isTest = false) {
       return false
     }
 
-    let urllist = ['b23.tv', 'bilibili.com']
-    let reg2 = new RegExp(urllist.join('|'))
+    let reg2 = new RegExp(ShortHostSrc + '|bilibili\\.com')
     if (!msg.match(reg2)) {
       logger.debug(`bilibili-Analyse: 无B站链接，跳过 (${String(msg).slice(0, 50)})`)
       return false
@@ -208,16 +225,9 @@ async function biliAnalyse(e, isTest = false) {
     let bilireg = /BV[0-9A-Za-z]{10}/
     let bv = msg.match(bilireg)
     if (!bv) {
-      // 短链接：先访问一次，获取跳转后的真实链接再解析（兼容 http/https、无协议头、短码含 -/_）
-      let shortUrl = msg.match(/https?:\/\/b23\.tv\/[A-Za-z0-9\-_]+/)?.[0]
+      let shortUrl = extractShortUrl(msg)
       if (!shortUrl) {
-        let bare = msg.match(/b23\.tv\/[A-Za-z0-9\-_]+/)?.[0]
-        if (bare) {
-          shortUrl = 'https://' + bare
-        }
-      }
-      if (!shortUrl) {
-        logger.debug(`bilibili-Analyse: 未找到b23.tv短链，跳过 (${String(msg).slice(0, 50)})`)
+        logger.debug(`bilibili-Analyse: 未找到B站短链，跳过 (${String(msg).slice(0, 50)})`)
         return false
       }
       let res = await fetchRetry(shortUrl, { method: "get", headers: biliReqHeaders })
@@ -335,6 +345,7 @@ function updateBvAnalyse(e) {
 
 export default {
   msgAnalyse,
+  extractShortUrl,
   updateBvAnalyse,
   biliAnalyseTest,
   setBiliCookie
